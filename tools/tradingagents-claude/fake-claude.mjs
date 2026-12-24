@@ -34,6 +34,12 @@ step(
   ]),
   "tool_use",
 );
+// As the real CLI does with a call it stops waiting for.
+if (process.env.FAKE_STRAY) {
+  const content = [{ type: "tool_result", tool_use_id: calls[0].id, content: "moved to the background" }];
+  say({ type: "user", message: { role: "user", content } });
+  step([text("They are still running.")], "end_turn");
+}
 const results = await Promise.all(
   calls.map(async ({ id, x }, n) => {
     const params = { name: "look", arguments: { x }, _meta: { "claudecode/toolUseId": id, progressToken: n } };

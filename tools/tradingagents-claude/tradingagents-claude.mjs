@@ -63,7 +63,7 @@ export function failure(text) {
   return { status: 503, message: `Claude CLI: ${text}` };
 }
 
-export function createBridge({ model = "sonnet", effort, claude = "claude", window = 200_000, log = () => {} } = {}) {
+export function createBridge({ model = "sonnet", effort, claude = "claude", window = /haiku/.test(model) ? 200_000 : 400_000, log = () => {} } = {}) {
   const key = randomBytes(24).toString("hex");
   const home = mkdtempSync(join(tmpdir(), "ta-claude-"));
   const sessions = new Map();
@@ -108,6 +108,10 @@ export function createBridge({ model = "sonnet", effort, claude = "claude", wind
           ENABLE_TOOL_SEARCH: "false",
           MAX_MCP_OUTPUT_TOKENS: "200000",
           MCP_TOOL_TIMEOUT: String(IDLE_MS),
+          // A slow call (a specialist agent) is waited for: by default the CLI moves it to the background
+          // after two minutes and Claude goes on without its result.
+          CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: String(IDLE_MS),
+          CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: String(IDLE_MS),
           ...(cap ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(cap) } : {}),
         },
       });
@@ -124,12 +128,22 @@ export function createBridge({ model = "sonnet", effort, claude = "claude", wind
           const event = JSON.parse(line);
           if (event.type === "stream_event" && !event.parent_tool_use_id) this.push(event.event);
           else if (event.type === "result") this.push(event);
+          else if (event.type === "user" && Array.isArray(event.message?.content)) this.check(event.message.content);
         } catch {
           // Not an event: nothing to read from it.
         }
       });
       sessions.set(this.id, this);
       this.touch();
+    }
+
+    /**
+     * A call the CLI answered itself, before TradingAgents did (timed out, refused or moved to the
+     * background): Claude has gone on without the result, so this process cannot be carried on.
+     */
+    check(blocks) {
+      for (const block of blocks)
+        if (block.type === "tool_result" && !this.calls.get(block.tool_use_id)?.delivered) this.strayed = true;
     }
 
     /** What the next request must begin with for this process to carry on. */
@@ -157,7 +171,12 @@ export function createBridge({ model = "sonnet", effort, claude = "claude", wind
     call(id) {
       if (!this.calls.has(id)) {
         const entry = {};
-        entry.result = new Promise((resolve) => (entry.deliver = resolve));
+        entry.result = new Promise((resolve) => {
+          entry.deliver = (text) => {
+            entry.delivered = true;
+            resolve(text);
+          };
+        });
         this.calls.set(id, entry);
       }
       return this.calls.get(id);
@@ -181,6 +200,7 @@ export function createBridge({ model = "sonnet", effort, claude = "claude", wind
     const session = [...sessions.values()].find((one) => asked.some((call) => one.asked?.has(call.id)));
     if (!session) return undefined;
     const carriesOn =
+      !session.strayed &&
       results.length === session.asked.size &&
       results.every((result) => session.asked.has(result.tool_call_id)) &&
       at - 1 === session.length &&
@@ -337,7 +357,6 @@ export function createBridge({ model = "sonnet", effort, claude = "claude", wind
     }, KEEPALIVE_MS);
     response.on("close", () => clearInterval(alive));
     const text = await session.call(id).result;
-    session.calls.delete(id);
     clearInterval(alive);
     event({ id: message.id, result: { content: [{ type: "text", text }] } });
     response.end();

@@ -17,6 +17,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   delete process.env.FAKE_FAIL;
+  delete process.env.FAKE_STRAY;
   bridge.close();
 });
 
@@ -76,6 +77,14 @@ test("a changed or extended conversation starts again from a transcript", async 
     assert.match(next.content, /Result of look \(toolu_.*\)\nr0/);
     assert.equal(bridge.sessions.size, 0);
   }
+});
+
+test("a call the CLI answered by itself still gets TradingAgents' result", async () => {
+  process.env.FAKE_STRAY = "1";
+  const { message } = await ask(start);
+  const { message: next } = await ask([...start, message, ...answers(message)]);
+  assert.match(next.content, /Result of look \(toolu_.*\)\nr0/);
+  assert.doesNotMatch(next.content, /still running/);
 });
 
 test("a final step offers no tools", async () => {
